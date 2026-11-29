@@ -73,14 +73,15 @@ namespace DirectoryAnalyzer.ViewModels
 
         /// <summary>
         /// Aplica o desfecho à tela e ao painel. Só limpa e repopula a grade quando o agente executou a
-        /// coleta; recusa ou indisponibilidade não apagam o último resultado nem viram "0 usuários".
+        /// coleta (inclusive parcial ou falha de escopo); recusa ou indisponibilidade não apagam o último
+        /// resultado nem viram "0 usuários". A grade recebe apenas os itens aceitos pelo agente.
         /// </summary>
         private void Apply(CollectionOutcome outcome)
         {
-            if (outcome.IsSuccess)
+            if (outcome.ReplacesDisplayedItems)
             {
                 Users.Clear();
-                foreach (var item in outcome.Result.Items)
+                foreach (var item in outcome.DisplayItems)
                 {
                     item.Columns.TryGetValue("SamAccountName", out var sam);
                     item.Columns.TryGetValue("DisplayName", out var display);
