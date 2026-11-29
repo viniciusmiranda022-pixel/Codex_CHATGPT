@@ -30,8 +30,60 @@ namespace DirectoryAnalyzer.Agent.Modules
         public static ModuleExecutionOutcome Success(IReadOnlyList<IReadOnlyDictionary<string, string>> rows, DirectoryQueryScope scope = null)
             => new ModuleExecutionOutcome(true, rows, null, null, null, scope);
 
-        public static ModuleExecutionOutcome Failure(string code, string message, string details = null)
-            => new ModuleExecutionOutcome(false, null, code, message, details);
+        /// <summary>
+        /// Falha do módulo. Quando o escopo já foi resolvido (RootDSE lido), ele acompanha a falha para que o
+        /// ModuleResult identifique o domínio consultado; sem escopo, o domínio efetivo fica indeterminado.
+        /// </summary>
+        public static ModuleExecutionOutcome Failure(string code, string message, string details = null, DirectoryQueryScope scope = null)
+            => new ModuleExecutionOutcome(false, null, code, message, details, scope);
+
+        internal ModuleExecutionOutcome WithScope(DirectoryQueryScope scope)
+            => Scope != null || scope == null ? this : new ModuleExecutionOutcome(Succeeded, Rows, ErrorCode, ErrorMessage, ErrorDetails, scope);
+    }
+
+    /// <summary>
+    /// Resolve o escopo pelo RootDSE do próprio agente e só então executa a consulta. Separado do worker
+    /// (net48/System.DirectoryServices) para que a preservação do domínio em falhas seja testável.
+    /// </summary>
+    public static class ScopedModuleExecution
+    {
+        public static async Task<ModuleExecutionOutcome> RunAsync(
+            Func<RootDseSnapshot> readRootDse,
+            Func<DirectoryQueryScope, CancellationToken, Task<ModuleExecutionOutcome>> query,
+            CancellationToken token)
+        {
+            if (readRootDse == null) throw new ArgumentNullException(nameof(readRootDse));
+            if (query == null) throw new ArgumentNullException(nameof(query));
+
+            DirectoryQueryScope scope;
+            try
+            {
+                scope = DirectoryQueryScope.From(readRootDse());
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // Sem RootDSE não há domínio efetivo: nada é consultado e o domínio fica indeterminado.
+                return ModuleExecutionOutcome.Failure("ScopeUnavailable", "O agente não conseguiu determinar o domínio local (RootDSE).", ex.GetType().Name);
+            }
+
+            try
+            {
+                var outcome = await query(scope, token).ConfigureAwait(false);
+                return (outcome ?? ModuleExecutionOutcome.Failure("ExecutionFailed", "O módulo não retornou resultado.")).WithScope(scope);
+            }
+            catch (OperationCanceledException)
+            {
+                return ModuleExecutionOutcome.Failure("Timeout", "A execução excedeu o tempo limite ou foi cancelada.", null, scope);
+            }
+            catch (Exception ex)
+            {
+                return ModuleExecutionOutcome.Failure("ExecutionFailed", "Falha na consulta LDAP.", ex.GetType().Name + ": " + ex.Message, scope);
+            }
+        }
     }
 
     /// <summary>Executa um módulo já aprovado pelo gate, com parâmetros normalizados.</summary>
@@ -49,6 +101,13 @@ namespace DirectoryAnalyzer.Agent.Modules
         public const string GateExceptionType = "AgentGate";
         public const string RejectedSummary = "Recusado pelo agente antes da execução";
         public const string OutOfScopeCode = "OutOfScopeDiscarded";
+
+        /// <summary>
+        /// Marca de linhas descartadas DEPOIS da execução. Distinta de <see cref="GateExceptionType"/>, que
+        /// significa recusa ANTES da execução; a WPF classifica as duas de forma diferente.
+        /// </summary>
+        public const string ScopeFilterExceptionType = "AgentScopeFilter";
+        public const string IndeterminateDomain = "indeterminado";
         public const string DistinguishedNameColumn = "DistinguishedName";
 
         private readonly ModuleRequestGate _gate;
@@ -109,15 +168,14 @@ namespace DirectoryAnalyzer.Agent.Modules
                 outcome = ModuleExecutionOutcome.Failure("ExecutionFailed", "Falha na execução do módulo.", ex.GetType().Name);
             }
 
+            // O domínio do resultado é o efetivamente consultado (RootDSE), não o texto da configuração.
+            // Executado sem escopo resolvido, o domínio efetivo é indeterminado (null), mesmo em falha.
+            var scope = outcome.Scope;
+            result.Domain = scope?.DomainDnsName;
+            var domainText = scope?.DomainDnsName ?? IndeterminateDomain;
+
             if (outcome.Succeeded)
             {
-                var scope = outcome.Scope;
-                if (scope != null)
-                {
-                    // O domínio do resultado é o efetivamente consultado (RootDSE), não o texto da configuração.
-                    result.Domain = scope.DomainDnsName;
-                }
-
                 var discarded = 0;
                 foreach (var row in outcome.Rows)
                 {
@@ -138,22 +196,33 @@ namespace DirectoryAnalyzer.Agent.Modules
                     result.Items.Add(item);
                 }
 
-                result.Summary = scope == null
-                    ? $"Itens: {result.Items.Count}"
-                    : $"Itens: {result.Items.Count} · Domínio: {scope.DomainDnsName} · Referências LDAP: {DirectoryQueryScope.ReferralPolicy}";
+                if (scope == null)
+                {
+                    result.Domain = _identity.Domain;
+                    result.Summary = $"Itens: {result.Items.Count}";
+                }
+                else if (discarded > 0 && result.Items.Count == 0)
+                {
+                    result.Summary = $"Falha de escopo: nenhum objeto dentro de {scope.DomainNamingContext} · Domínio: {domainText} · Referências LDAP: {DirectoryQueryScope.ReferralPolicy}";
+                }
+                else
+                {
+                    result.Summary = $"Itens: {result.Items.Count} · Domínio: {domainText} · Referências LDAP: {DirectoryQueryScope.ReferralPolicy}";
+                }
+
                 if (discarded > 0)
                 {
                     result.Errors.Add(new ErrorInfo
                     {
                         Code = OutOfScopeCode,
                         Message = $"{discarded} objeto(s) fora de {scope.DomainNamingContext} foram descartados pelo agente.",
-                        ExceptionType = GateExceptionType
+                        ExceptionType = ScopeFilterExceptionType
                     });
                 }
             }
             else
             {
-                result.Summary = "Falha na execução";
+                result.Summary = $"Falha na execução · Domínio: {domainText}";
                 result.Errors.Add(new ErrorInfo
                 {
                     Code = outcome.ErrorCode,

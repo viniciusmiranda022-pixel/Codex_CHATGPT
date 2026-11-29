@@ -17,12 +17,17 @@ namespace DirectoryAnalyzer.Services
         AgentUnavailable = 4,
         Failed = 5,
         ModuleUnavailable = 6,
-        Canceled = 7
+        Canceled = 7,
+
+        /// <summary>O agente executou, mas descartou todas as linhas por estarem fora do escopo. Não é inventário vazio.</summary>
+        OutOfScope = 8
     }
 
     public sealed class CollectionOutcome
     {
         public const string GateExceptionType = "AgentGate";
+        public const string ScopeFilterExceptionType = "AgentScopeFilter";
+        public const string OutOfScopeCode = "OutOfScopeDiscarded";
 
         private CollectionOutcome(CollectionOutcomeKind kind, ModuleResult result, string code, string message)
         {
@@ -48,6 +53,19 @@ namespace DirectoryAnalyzer.Services
             || Kind == CollectionOutcomeKind.CompletedEmpty
             || Kind == CollectionOutcomeKind.Partial;
 
+        /// <summary>
+        /// A grade deve ser substituída pelos itens deste resultado. Vale quando o agente executou a coleta
+        /// (inclusive falha de escopo, que limpa a grade em vez de manter dados anteriores ao lado do erro).
+        /// Recusa, indisponibilidade e falha não tocam a grade.
+        /// </summary>
+        public bool ReplacesDisplayedItems => IsSuccess || Kind == CollectionOutcomeKind.OutOfScope;
+
+        /// <summary>Itens a exibir quando <see cref="ReplacesDisplayedItems"/>; nunca inclui linhas descartadas pelo agente.</summary>
+        public System.Collections.Generic.IReadOnlyList<ResultItem> DisplayItems =>
+            ReplacesDisplayedItems && Result?.Items != null
+                ? (System.Collections.Generic.IReadOnlyList<ResultItem>)Result.Items
+                : Array.Empty<ResultItem>();
+
         /// <summary>Texto registrado no painel (DashboardService).</summary>
         public string DashboardStatus
         {
@@ -62,6 +80,7 @@ namespace DirectoryAnalyzer.Services
                     case CollectionOutcomeKind.AgentUnavailable: return "Agente indisponível";
                     case CollectionOutcomeKind.ModuleUnavailable: return "Indisponível nesta versão";
                     case CollectionOutcomeKind.Canceled: return "Cancelado";
+                    case CollectionOutcomeKind.OutOfScope: return "Falha de escopo";
                     default: return "Com erros";
                 }
             }
@@ -78,7 +97,7 @@ namespace DirectoryAnalyzer.Services
                 case CollectionOutcomeKind.CompletedEmpty:
                     return $"✅ Coleta concluída pelo agente {Result?.AgentId}: nenhum {itemNoun} encontrado.";
                 case CollectionOutcomeKind.Partial:
-                    return $"⚠️ Coleta parcial: {ItemCount} {itemNoun}, {ErrorCount} erro(s).";
+                    return $"⚠️ Coleta parcial: {ItemCount} {itemNoun} exibidos{codeSuffix}: {Message}";
                 case CollectionOutcomeKind.Rejected:
                     return $"⛔ Pedido recusado antes da execução{codeSuffix}: {Message}";
                 case CollectionOutcomeKind.AgentUnavailable:
@@ -87,6 +106,8 @@ namespace DirectoryAnalyzer.Services
                     return $"🚧 Módulo temporariamente indisponível{codeSuffix}: {Message}";
                 case CollectionOutcomeKind.Canceled:
                     return "⚠️ Coleta cancelada pelo usuário.";
+                case CollectionOutcomeKind.OutOfScope:
+                    return $"⛔ Falha de escopo{codeSuffix}: {Message} Nenhum {itemNoun} foi aceito; isto não é um inventário vazio.";
                 default:
                     return $"❌ Falha na coleta{codeSuffix}: {Message}";
             }
@@ -113,10 +134,19 @@ namespace DirectoryAnalyzer.Services
             var errors = result.Errors?.Where(e => e != null).ToList() ?? new System.Collections.Generic.List<ErrorInfo>();
             var items = result.Items?.Count ?? 0;
 
+            // AgentGate = recusa ANTES da execução. Só é recusa se nada foi coletado.
             var gate = errors.FirstOrDefault(e => string.Equals(e.ExceptionType, GateExceptionType, StringComparison.Ordinal));
-            if (gate != null)
+            if (gate != null && items == 0)
             {
                 return new CollectionOutcome(CollectionOutcomeKind.Rejected, result, gate.Code, gate.Message);
+            }
+
+            // Linhas descartadas DEPOIS da execução: parcial se sobrou item válido; falha de escopo se nada sobrou.
+            var scopeDiscard = errors.FirstOrDefault(e => string.Equals(e.ExceptionType, ScopeFilterExceptionType, StringComparison.Ordinal)
+                || string.Equals(e.Code, OutOfScopeCode, StringComparison.Ordinal));
+            if (scopeDiscard != null && items == 0)
+            {
+                return new CollectionOutcome(CollectionOutcomeKind.OutOfScope, result, scopeDiscard.Code, scopeDiscard.Message);
             }
 
             if (errors.Count > 0 && items == 0)

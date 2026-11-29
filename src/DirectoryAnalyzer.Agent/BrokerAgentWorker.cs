@@ -204,27 +204,23 @@ namespace DirectoryAnalyzer.Agent
                 };
 
                 // O escopo é resolvido uma vez a partir do RootDSE do próprio agente e usado tanto na consulta
-                // quanto na identificação do domínio do ModuleResult.
-                DirectoryQueryScope scope;
-                try
-                {
-                    scope = DirectoryQueryScope.From(ActionRegistry.ReadRootDse(_config));
-                }
-                catch (Exception ex)
-                {
-                    return ModuleExecutionOutcome.Failure("ScopeUnavailable", "O agente não conseguiu determinar o domínio local (RootDSE).", ex.GetType().Name);
-                }
+                // quanto na identificação do domínio do ModuleResult, inclusive quando a consulta falha.
+                return await ScopedModuleExecution.RunAsync(
+                    () => ActionRegistry.ReadRootDse(_config),
+                    async (scope, ct) =>
+                    {
+                        var response = await _registry.ExecuteAsync(agentRequest, _config, scope, ct).ConfigureAwait(false);
+                        if (response.Status != AgentStatus.Success)
+                        {
+                            return ModuleExecutionOutcome.Failure(response.Error?.Code, response.Error?.Message, response.Error?.Details, scope);
+                        }
 
-                var response = await _registry.ExecuteAsync(agentRequest, _config, scope, token).ConfigureAwait(false);
-                if (response.Status != AgentStatus.Success)
-                {
-                    return ModuleExecutionOutcome.Failure(response.Error?.Code, response.Error?.Message, response.Error?.Details);
-                }
-
-                var rows = ConvertPayloadToItems(response.Payload)
-                    .Select(item => (IReadOnlyDictionary<string, string>)item.Columns)
-                    .ToList();
-                return ModuleExecutionOutcome.Success(rows, scope);
+                        var rows = ConvertPayloadToItems(response.Payload)
+                            .Select(item => (IReadOnlyDictionary<string, string>)item.Columns)
+                            .ToList();
+                        return ModuleExecutionOutcome.Success(rows, scope);
+                    },
+                    token).ConfigureAwait(false);
             }
 
             private static IEnumerable<ResultItem> ConvertPayloadToItems(object payload)

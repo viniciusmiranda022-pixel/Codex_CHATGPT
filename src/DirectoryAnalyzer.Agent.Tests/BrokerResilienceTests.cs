@@ -162,6 +162,70 @@ namespace DirectoryAnalyzer.Agent.Tests
         }
 
         [TestMethod]
+        public async Task MixedRows_ReachWpfAsPartial_WithOnlyTheValidItemInTheGrid()
+        {
+            await using var broker = new HookedBroker();
+            var executor = ScopeOutcomeTests.ScopedQueryExecutor.ReturningDns(
+                "CN=usuario.ficticio01,CN=Users," + ScopeOutcomeTests.ChildNc,
+                "CN=usuario.pai,CN=Users," + ScopeOutcomeTests.ParentNc);
+            await using var agent = await SessionAgent.ConnectAsync(broker, ScopeOutcomeTests.ConfiguredIdentity, executor);
+
+            var (outcome, _) = await RunFromWpfAsync(broker, ScopeOutcomeTests.ConfiguredIdentity.AgentId);
+
+            Assert.AreEqual(CollectionOutcomeKind.Partial, outcome.Kind, outcome.Message);
+            Assert.AreEqual("Parcial", outcome.DashboardStatus);
+            Assert.IsTrue(outcome.ReplacesDisplayedItems);
+            CollectionAssert.AreEqual(new[] { "usuario.ficticio01" }, outcome.DisplayItems.Select(i => i.Columns["SamAccountName"]).ToArray());
+            Assert.AreEqual("OutOfScopeDiscarded", outcome.Code);
+            var screen = outcome.DescribeForUser("usuários");
+            StringAssert.Contains(screen, "Coleta parcial: 1 usuários exibidos");
+            StringAssert.Contains(screen, "1 objeto(s) fora de " + ScopeOutcomeTests.ChildNc + " foram descartados");
+            Assert.AreEqual("filho.origem.example", outcome.Result.Domain);
+        }
+
+        [TestMethod]
+        public async Task AllRowsDiscarded_ReachWpfAsScopeFailure_DistinctFromValidEmptyInventory()
+        {
+            await using var broker = new HookedBroker();
+            var discarding = ScopeOutcomeTests.ScopedQueryExecutor.ReturningDns("CN=usuario.pai,CN=Users," + ScopeOutcomeTests.ParentNc);
+            await using (await SessionAgent.ConnectAsync(broker, ScopeOutcomeTests.ConfiguredIdentity, discarding))
+            {
+                var (scopeFailure, _) = await RunFromWpfAsync(broker, ScopeOutcomeTests.ConfiguredIdentity.AgentId);
+
+                Assert.AreEqual(CollectionOutcomeKind.OutOfScope, scopeFailure.Kind, scopeFailure.Message);
+                Assert.AreEqual("Falha de escopo", scopeFailure.DashboardStatus);
+                Assert.IsFalse(scopeFailure.IsSuccess);
+                Assert.AreEqual(0, scopeFailure.DisplayItems.Count);
+                StringAssert.Contains(scopeFailure.DescribeForUser("usuários"), "não é um inventário vazio");
+            }
+
+            await WaitUntilAsync(() => broker.Registry.GetConnectionIdsForAgent(ScopeOutcomeTests.ConfiguredIdentity.AgentId).Count == 0);
+            var empty = ScopeOutcomeTests.ScopedQueryExecutor.ReturningDns();
+            await using var emptyAgent = await SessionAgent.ConnectAsync(broker, ScopeOutcomeTests.ConfiguredIdentity, empty);
+            var (validEmpty, _) = await RunFromWpfAsync(broker, ScopeOutcomeTests.ConfiguredIdentity.AgentId);
+
+            Assert.AreEqual(CollectionOutcomeKind.CompletedEmpty, validEmpty.Kind, validEmpty.Message);
+            Assert.AreEqual("Concluído (0 itens)", validEmpty.DashboardStatus);
+        }
+
+        [TestMethod]
+        public async Task ReadFailureAfterResolvingChildDomain_ReachesWpfWithDomainAndCause()
+        {
+            await using var broker = new HookedBroker();
+            var executor = new ScopeOutcomeTests.ScopedQueryExecutor(
+                () => DirectoryQueryScopeTests.ChildDomainRootDse(),
+                (scope, _) => throw new InvalidOperationException("Leitura LDAP sintética interrompida"));
+            await using var agent = await SessionAgent.ConnectAsync(broker, ScopeOutcomeTests.ConfiguredIdentity, executor);
+
+            var (outcome, _) = await RunFromWpfAsync(broker, ScopeOutcomeTests.ConfiguredIdentity.AgentId);
+
+            Assert.AreEqual(CollectionOutcomeKind.Failed, outcome.Kind, outcome.Message);
+            Assert.AreEqual("ExecutionFailed", outcome.Code);
+            Assert.AreEqual("filho.origem.example", outcome.Result.Domain);
+            StringAssert.Contains(outcome.Result.Errors.Single().Details, "Leitura LDAP sintética interrompida");
+        }
+
+        [TestMethod]
         public void RetryPolicy_NeverGivesUp()
         {
             var policy = new UnboundedRetryPolicy();

@@ -148,7 +148,7 @@ namespace DirectoryAnalyzer.Services
                 Module = moduleName,
                 Status = outcome.DashboardStatus,
                 DurationSeconds = duration?.TotalSeconds,
-                ItemCount = outcome.IsSuccess ? outcome.ItemCount : (int?)null,
+                ItemCount = outcome.ReplacesDisplayedItems ? outcome.ItemCount : (int?)null,
                 ErrorCount = outcome.Kind == CollectionOutcomeKind.Canceled ? (int?)null : outcome.ErrorCount
             };
 
