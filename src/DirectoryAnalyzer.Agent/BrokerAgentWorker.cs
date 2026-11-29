@@ -19,10 +19,14 @@ namespace DirectoryAnalyzer.Agent
         private HubConnection _connection;
         private AgentJobProcessor _processor;
 
+        private readonly Uri _brokerUri;
+
         public BrokerAgentWorker(AgentConfig config)
         {
             _config = config ?? throw new ArgumentNullException(nameof(config));
             _logger = new AgentLogger(_config.LogPath);
+            // Recusa local, antes de qualquer conexão: URI absoluta https sem credenciais, query ou fragmento.
+            _brokerUri = BrokerEndpointPolicy.Require(_config.BrokerUrl);
         }
 
         public async Task StartAsync(CancellationToken token)
@@ -113,7 +117,7 @@ namespace DirectoryAnalyzer.Agent
         private HubConnection BuildConnection()
         {
             IHubConnectionBuilder builder = new HubConnectionBuilder();
-            builder = builder.WithUrl(_config.BrokerUrl, options =>
+            builder = builder.WithUrl(_brokerUri, options =>
             {
                 var cert = TryLoadClientCertificate();
                 if (cert != null)

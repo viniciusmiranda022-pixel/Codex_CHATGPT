@@ -51,11 +51,22 @@ namespace DirectoryAnalyzer.Agent.Contracts.Services
 
         public ConfigurationResolutionResult ResolveAgentConfig()
         {
+            return ResolveAgentConfig(allowLegacyMigration: true);
+        }
+
+        /// <summary>
+        /// <paramref name="allowLegacyMigration"/> = false: o caminho legado (ProgramData\DirectoryAnalyzer, com a
+        /// ACL herdada de ProgramData, em que usuários locais criam arquivos) nunca é lido nem copiado. Usado
+        /// pelo agente com conexão ao Broker, cuja pasta de configuração é protegida pelo MSI.
+        /// </summary>
+        public ConfigurationResolutionResult ResolveAgentConfig(bool allowLegacyMigration)
+        {
             return Resolve(
                 _policy.ProgramDataAgentConfigPath,
                 _policy.LegacyAgentConfigPath,
                 _policy.BaseDirectoryAgentConfigPath,
-                _policy.DefaultAgentLogPath);
+                _policy.DefaultAgentLogPath,
+                allowLegacyMigration);
         }
 
         public ConfigurationResolutionResult ResolveAnalyzerClientConfig()
@@ -71,7 +82,8 @@ namespace DirectoryAnalyzer.Agent.Contracts.Services
             string programDataPath,
             string legacyPath,
             string baseDirectoryPath,
-            string defaultLogPath)
+            string defaultLogPath,
+            bool allowLegacyMigration = true)
         {
             var result = new ConfigurationResolutionResult
             {
@@ -99,7 +111,15 @@ namespace DirectoryAnalyzer.Agent.Contracts.Services
                 return result;
             }
 
-            if (legacyExists)
+            if (legacyExists && !allowLegacyMigration)
+            {
+                result.MigrationStatus = MigrationStatus.LegacyIgnored;
+                result.MigrationDetails = $"Legacy config ignored at {legacyPath}: the folder is not protected by the installer. Copy reviewed settings to {programDataPath} as an administrator.";
+                result.SelectedPath = baseExists ? baseDirectoryPath : programDataPath;
+                result.Source = baseExists ? ConfigurationSource.BaseDirectory : ConfigurationSource.DefaultCreated;
+                return result;
+            }
+            else if (legacyExists)
             {
                 try
                 {

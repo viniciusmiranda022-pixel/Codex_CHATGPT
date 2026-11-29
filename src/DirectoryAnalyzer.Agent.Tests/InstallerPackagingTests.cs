@@ -156,7 +156,8 @@ namespace DirectoryAnalyzer.Agent.Tests
             Assert.IsFalse(commands.Any(c => c.Contains("urlacl", StringComparison.OrdinalIgnoreCase)));
             Assert.IsFalse(commands.Any(c => c.Contains("powershell", StringComparison.OrdinalIgnoreCase)),
                 "Propriedades do MSI não devem ser interpoladas em script.");
-            Assert.IsTrue(commands.All(c => c.Contains("firewall delete rule", StringComparison.OrdinalIgnoreCase)));
+            Assert.IsFalse(commands.Any(c => c.Contains("netsh", StringComparison.OrdinalIgnoreCase)),
+                "netsh delete rule name=... apagaria também regras homônimas de terceiros.");
             Assert.IsFalse(xml.Descendants(Wix + "FirewallException").Any());
         }
 
@@ -176,6 +177,78 @@ namespace DirectoryAnalyzer.Agent.Tests
             var account = xml.Descendants(Wix + "Property").Single(p => Attr(p, "Id") == "SERVICEACCOUNT");
             Assert.AreEqual(@"NT AUTHORITY\NetworkService", Attr(account, "Value"),
                 "LocalService se apresenta como anônimo na rede e não lê o AD.");
+        }
+
+        [TestMethod]
+        public void LegacyFirewallCleanup_RunsOnlyOnUpgradeFrom100_ThroughTheValidatingAgentMode()
+        {
+            var xml = ProductWxs;
+            var action = xml.Descendants(Wix + "CustomAction").Single(c => Attr(c, "Id") == "RemoveLegacyInboundFirewallRule");
+            Assert.AreEqual("AgentExe", Attr(action, "FileKey"));
+            Assert.AreEqual("deferred", Attr(action, "Execute"));
+            Assert.AreEqual("no", Attr(action, "Impersonate"));
+            Assert.AreEqual("--remove-legacy-firewall-rule --legacy-bind-prefix \"[LEGACY_BINDPREFIX]\"", Attr(action, "ExeCommand"));
+
+            var condition = xml.Descendants(Wix + "Custom").Single(c => Attr(c, "Action") == "RemoveLegacyInboundFirewallRule").Value;
+            StringAssert.Contains(condition, "WIX_UPGRADE_DETECTED");
+            StringAssert.Contains(condition, "LEGACY_BINDPREFIX");
+            StringAssert.Contains(condition, "NOT REMOVE~=\"ALL\"");
+
+            // A porta legada vem do registro de 32 bits gravado pela 1.0.0.0 (x86).
+            var search = xml.Descendants(Wix + "Property").Single(p => Attr(p, "Id") == "LEGACY_BINDPREFIX").Element(Wix + "RegistrySearch");
+            Assert.AreEqual("BindPrefix", Attr(search, "Name"));
+            Assert.AreEqual("no", Attr(search, "Win64"));
+
+            var program = File.ReadAllText(Path.Combine(SrcDir, "DirectoryAnalyzer.Agent", "Program.cs"));
+            StringAssert.Contains(program, "\"--remove-legacy-firewall-rule\"");
+            StringAssert.Contains(program, "\"--legacy-bind-prefix\"");
+            StringAssert.Contains(program, "LegacyFirewallCleanup.Run(");
+        }
+
+        [TestMethod]
+        public void ProgramDataAcl_ServiceAccountReadsConfig_AndOnlyAppendsLogs()
+        {
+            var xml = ProductWxs;
+            XElement NetworkServicePermission(string componentId) => xml.Descendants(Wix + "Component")
+                .Single(c => Attr(c, "Id") == componentId)
+                .Descendants(Wix + "Permission")
+                .Single(p => Attr(p, "User") == "[WIX_ACCOUNT_NETWORKSERVICE]");
+
+            var config = NetworkServicePermission("AgentConfigFolderComponent");
+            Assert.AreEqual("yes", Attr(config, "GenericRead"));
+            Assert.AreEqual("yes", Attr(config, "GenericExecute"));
+            foreach (var right in new[] { "GenericWrite", "GenericAll", "Delete", "WriteData", "AppendData", "CreateFile", "WriteOwner", "ChangePermission" })
+            {
+                Assert.AreEqual(string.Empty, Attr(config, right), $"A conta do serviço não pode ter {right} na pasta de configuração.");
+            }
+
+            var logs = NetworkServicePermission("AgentLogsFolderComponent");
+            Assert.AreEqual("yes", Attr(logs, "GenericWrite"));
+            Assert.AreEqual(string.Empty, Attr(logs, "Delete"));
+            Assert.AreEqual(string.Empty, Attr(logs, "GenericAll"));
+
+            // Com a pasta somente leitura, o agente não pode gravar nem migrar configuração.
+            var program = File.ReadAllText(Path.Combine(SrcDir, "DirectoryAnalyzer.Agent", "Program.cs"));
+            Assert.IsFalse(System.Text.RegularExpressions.Regex.IsMatch(program, @"ResolveAgentConfig\(\)"), "O agente deve chamar ResolveAgentConfig(allowLegacyMigration: false).");
+            Assert.AreEqual(2, System.Text.RegularExpressions.Regex.Matches(program, @"ResolveAgentConfig\(allowLegacyMigration: false\)").Count);
+            StringAssert.Contains(program, "AgentConfigLoader.Load(resolution.SelectedPath, persistWhenMissing: false)");
+            StringAssert.Contains(program, "AgentConfigLoader.TryLoad(resolution.SelectedPath, false,");
+        }
+
+        [TestMethod]
+        public void ServiceStartup_ValidatesBrokerUrl_BeforeBuildingTheWorker()
+        {
+            var program = File.ReadAllText(Path.Combine(SrcDir, "DirectoryAnalyzer.Agent", "Program.cs"));
+            var validation = program.IndexOf("BrokerEndpointPolicy.TryValidate(config.BrokerUrl", StringComparison.Ordinal);
+            var worker = program.IndexOf("new BrokerAgentWorker(", StringComparison.Ordinal);
+            var service = program.IndexOf("ServiceBase.Run(", StringComparison.Ordinal);
+            Assert.IsTrue(validation > 0 && validation < worker && validation < service, "A recusa precisa vir antes do worker e do serviço.");
+            StringAssert.Contains(program, "return InvalidConfigurationExitCode;");
+
+            var workerSource = File.ReadAllText(Path.Combine(SrcDir, "DirectoryAnalyzer.Agent", "BrokerAgentWorker.cs"));
+            StringAssert.Contains(workerSource, "_brokerUri = BrokerEndpointPolicy.Require(_config.BrokerUrl);");
+            StringAssert.Contains(workerSource, ".WithUrl(_brokerUri,");
+            Assert.IsFalse(workerSource.Contains(".WithUrl(_config.BrokerUrl", StringComparison.Ordinal));
         }
 
         [TestMethod]

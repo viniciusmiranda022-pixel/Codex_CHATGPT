@@ -17,6 +17,8 @@
   </ItemGroup>
   <ItemGroup>
     <Reference Include="System.ServiceProcess" />
+    <!-- dynamic sobre HNetCfg.FwPolicy2 (Setup/WindowsFirewallRuleStore.cs); assembly do .NET Framework, não é copiado. -->
+    <Reference Include="Microsoft.CSharp" />
     <Reference Include="System.DirectoryServices" />
     <Reference Include="System.DirectoryServices.AccountManagement" />
   </ItemGroup>

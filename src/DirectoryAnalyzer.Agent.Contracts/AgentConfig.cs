@@ -92,6 +92,16 @@ namespace DirectoryAnalyzer.Agent
     {
         public static AgentConfigLoadResult Load(string path)
         {
+            return Load(path, persistWhenMissing: true);
+        }
+
+        /// <summary>
+        /// <paramref name="persistWhenMissing"/> = false: sem agentsettings.json, a configuração vem só do registro
+        /// e fica em memória. O agente do Broker usa este modo porque a conta do serviço só lê a pasta de
+        /// configuração (ACL do MSI).
+        /// </summary>
+        public static AgentConfigLoadResult Load(string path, bool persistWhenMissing)
+        {
             if (path == null)
             {
                 throw new ArgumentNullException(nameof(path));
@@ -126,7 +136,7 @@ namespace DirectoryAnalyzer.Agent
                 };
             }
 
-            var created = CreateFromRegistry(path, out var createOverrides, out var createdLogSource);
+            var created = CreateFromRegistry(path, persistWhenMissing, out var createOverrides, out var createdLogSource);
             return new AgentConfigLoadResult
             {
                 Config = created,
@@ -138,9 +148,14 @@ namespace DirectoryAnalyzer.Agent
 
         public static bool TryLoad(string path, out AgentConfigLoadResult result, out string error)
         {
+            return TryLoad(path, true, out result, out error);
+        }
+
+        public static bool TryLoad(string path, bool persistWhenMissing, out AgentConfigLoadResult result, out string error)
+        {
             try
             {
-                result = Load(path);
+                result = Load(path, persistWhenMissing);
                 error = string.Empty;
                 return true;
             }
@@ -152,7 +167,7 @@ namespace DirectoryAnalyzer.Agent
             }
         }
 
-        private static AgentConfig CreateFromRegistry(string path, out IReadOnlyList<string> overrides, out string logPathSource)
+        private static AgentConfig CreateFromRegistry(string path, bool persist, out IReadOnlyList<string> overrides, out string logPathSource)
         {
             var config = new AgentConfig
             {
@@ -183,6 +198,10 @@ namespace DirectoryAnalyzer.Agent
 
             var applied = ApplyRegistryOverrides(config, out logPathSource);
             overrides = applied;
+            if (!persist)
+            {
+                return config;
+            }
 
             Directory.CreateDirectory(Path.GetDirectoryName(path) ?? AppDomain.CurrentDomain.BaseDirectory);
             using var stream = File.Create(path);

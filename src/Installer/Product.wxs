@@ -52,11 +52,21 @@
     <Property Id="SAVED_BROKERCLIENTCERTTHUMBPRINT">
       <RegistrySearch Id="SavedBrokerClientCert" Root="HKLM" Key="SOFTWARE\DirectoryAnalyzer\Agent" Name="BrokerClientCertificateThumbprint" Type="raw" Win64="yes" />
     </Property>
+    <!--
+      BindPrefix gravado pela 1.0.0.0 (x86, WOW6432Node). Só existe se a 1.0.0.0 estiver instalada; é lido
+      no AppSearch, antes de RemoveExistingProducts, e identifica a porta da regra de entrada que ela criou.
+    -->
+    <Property Id="LEGACY_BINDPREFIX">
+      <RegistrySearch Id="LegacyBindPrefix" Root="HKLM" Key="SOFTWARE\DirectoryAnalyzer\Agent" Name="BindPrefix" Type="raw" Win64="no" />
+    </Property>
+
     <SetProperty Id="BROKERURL" Value="[SAVED_BROKERURL]" Before="LaunchConditions" Sequence="both">NOT BROKERURL AND SAVED_BROKERURL</SetProperty>
     <SetProperty Id="BROKERCLIENTCERTTHUMBPRINT" Value="[SAVED_BROKERCLIENTCERTTHUMBPRINT]" Before="LaunchConditions" Sequence="both">NOT BROKERCLIENTCERTTHUMBPRINT AND SAVED_BROKERCLIENTCERTTHUMBPRINT</SetProperty>
     <SetProperty Id="AGENTID" Action="SetAgentIdFromSaved" Value="[SAVED_AGENTID]" Before="LaunchConditions" Sequence="both">NOT AGENTID AND SAVED_AGENTID</SetProperty>
     <SetProperty Id="AGENTID" Action="SetAgentIdDefault" Value="[ComputerName]" After="SetAgentIdFromSaved" Sequence="both">NOT AGENTID</SetProperty>
 
+    <!-- Triagem no MSI; a validação completa (URI absoluta https, sem credenciais/query) é refeita pelo serviço
+         na partida (BrokerEndpointPolicy) antes de qualquer conexão. -->
     <Condition Message="BROKERURL é obrigatório e deve começar com https:// (ex.: BROKERURL=https://broker.example/agent-hub).">
       <![CDATA[Installed OR REMOVE~="ALL" OR (BROKERURL ~<< "https://")]]>
     </Condition>
@@ -132,20 +142,24 @@
     <!--
       ProgramData guarda agentsettings.json e os logs. A ACL substitui a herdada de ProgramData, que
       deixaria usuários locais criarem agentsettings.json antes do serviço.
+      - Pasta de configuração: a conta do serviço só LÊ. Ela não cria, altera nem apaga agentsettings.json,
+        então não muda o próprio escopo (Domain, BrokerUrl, certificado). O agente não grava configuração
+        (AgentConfigLoader.Load(persistWhenMissing: false)).
+      - Logs: a conta do serviço cria e acrescenta arquivos, sem permissão de exclusão.
     -->
     <ComponentGroup Id="AgentDataComponents">
-      <Component Id="AgentConfigFolderComponent" Guid="{2BCBD8B1-35E5-411A-8FFA-3DCC102F7DE8}" Directory="ProgramDataFolder">
+      <Component Id="AgentConfigFolderComponent" Guid="{5A0F3E2C-9D4B-4C71-8E26-B1F7A3D09C54}" Directory="ProgramDataFolder">
         <CreateFolder>
           <Permission User="[WIX_ACCOUNT_LOCALSYSTEM]" GenericAll="yes" />
           <Permission User="[WIX_ACCOUNT_ADMINISTRATORS]" GenericAll="yes" />
-          <Permission User="[WIX_ACCOUNT_NETWORKSERVICE]" GenericRead="yes" GenericWrite="yes" GenericExecute="yes" Delete="yes" />
+          <Permission User="[WIX_ACCOUNT_NETWORKSERVICE]" GenericRead="yes" GenericExecute="yes" />
         </CreateFolder>
       </Component>
-      <Component Id="AgentLogsFolderComponent" Guid="{C3D9B1F4-2A7E-4F86-9B0C-5E1A7D2C8F63}" Directory="ProgramDataLogsFolder">
+      <Component Id="AgentLogsFolderComponent" Guid="{E7B42C19-6F3A-4D58-A0C1-2D9E8B47F613}" Directory="ProgramDataLogsFolder">
         <CreateFolder>
           <Permission User="[WIX_ACCOUNT_LOCALSYSTEM]" GenericAll="yes" />
           <Permission User="[WIX_ACCOUNT_ADMINISTRATORS]" GenericAll="yes" />
-          <Permission User="[WIX_ACCOUNT_NETWORKSERVICE]" GenericRead="yes" GenericWrite="yes" GenericExecute="yes" Delete="yes" />
+          <Permission User="[WIX_ACCOUNT_NETWORKSERVICE]" GenericRead="yes" GenericWrite="yes" GenericExecute="yes" />
         </CreateFolder>
       </Component>
 
@@ -166,19 +180,24 @@
     </ComponentGroup>
 
     <!--
-      Remove, pelo nome, a regra de entrada criada pela versão 1.0.0.0 (CREATEFIREWALLRULE=1). A remoção
-      da versão anterior não a apagava, porque a condição REMOVE="all" nunca é verdadeira (o MSI usa "ALL").
-      Return="ignore": a ausência da regra (caso padrão) não é erro.
+      Somente numa ATUALIZAÇÃO a partir da 1.0.0.0 (WIX_UPGRADE_DETECTED e BindPrefix legado presentes), o
+      próprio agente instalado, como SYSTEM, remove a regra de entrada que aquela versão criou com
+      CREATEFIREWALLRULE=1, identificada por nome + dir=in + allow + TCP + porta do BindPrefix legado
+      (inclusive porta personalizada) + sem programa, serviço, grupo, descrição, endereços ou perfis
+      restritos (Setup/LegacyFirewallCleanup.cs). Regras homônimas diferentes são preservadas e listadas em
+      ProgramData\DirectoryAnalyzerAgent\Logs\legacy-firewall-cleanup.log. Instalação limpa não toca no
+      firewall. O valor do registro vai como um único argumento e é validado pelo agente (sem shell).
+      Return="ignore": a ausência da regra (caso padrão) ou uma pendência não interrompe a atualização.
     -->
     <CustomAction Id="RemoveLegacyInboundFirewallRule"
-                  Directory="System64Folder"
+                  FileKey="AgentExe"
                   Execute="deferred"
                   Impersonate="no"
                   Return="ignore"
-                  ExeCommand="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall delete rule name=&quot;DirectoryAnalyzer Agent&quot;" />
+                  ExeCommand="--remove-legacy-firewall-rule --legacy-bind-prefix &quot;[LEGACY_BINDPREFIX]&quot;" />
 
     <InstallExecuteSequence>
-      <Custom Action="RemoveLegacyInboundFirewallRule" After="InstallFiles">NOT REMOVE~="ALL"</Custom>
+      <Custom Action="RemoveLegacyInboundFirewallRule" After="InstallFiles">WIX_UPGRADE_DETECTED AND LEGACY_BINDPREFIX AND NOT REMOVE~="ALL"</Custom>
     </InstallExecuteSequence>
 
     <Feature Id="AgentFeature" Title="DirectoryAnalyzer Agent" Level="1">
