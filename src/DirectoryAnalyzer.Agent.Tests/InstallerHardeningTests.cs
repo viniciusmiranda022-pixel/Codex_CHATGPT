@@ -10,7 +10,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace DirectoryAnalyzer.Agent.Tests
 {
     /// <summary>
-    /// Revisão da #50 (issue #48, comentário 7230142821): regra de firewall homônima preservada, URL do
+    /// Revisão da #50 (issue #48, comentário 7230142821): regras de firewall da 1.0.0.0 só revisadas, nunca removidas (comentário 7264523822), URL do
     /// Broker recusada localmente e configuração legada fora da pasta protegida ignorada. Dados sintéticos.
     /// </summary>
     [TestClass]
@@ -67,7 +67,7 @@ namespace DirectoryAnalyzer.Agent.Tests
         private static FirewallRuleInfo LegacyRule(string port) => new FirewallRuleInfo
         {
             // Forma criada por: netsh advfirewall firewall add rule name="DirectoryAnalyzer Agent" dir=in action=allow protocol=TCP localport=PORT
-            Name = LegacyFirewallCleanup.LegacyRuleName,
+            Name = LegacyFirewallReview.LegacyRuleName,
             Direction = FirewallRuleInfo.DirectionInbound,
             Action = FirewallRuleInfo.ActionAllow,
             Protocol = FirewallRuleInfo.ProtocolTcp,
@@ -85,7 +85,7 @@ namespace DirectoryAnalyzer.Agent.Tests
         [DataRow("https://+:65535/agent/", 65535)]
         public void LegacyBindPrefix_YieldsThePort(string bindPrefix, int expected)
         {
-            Assert.IsTrue(LegacyFirewallCleanup.TryParseLegacyPort(bindPrefix, out var port));
+            Assert.IsTrue(LegacyFirewallReview.TryParseLegacyPort(bindPrefix, out var port));
             Assert.AreEqual(expected, port);
         }
 
@@ -100,13 +100,48 @@ namespace DirectoryAnalyzer.Agent.Tests
         [DataRow("https://+:٨٤٤٣/agent/")]
         public void LegacyBindPrefix_Uncertain_IsRejected(string bindPrefix)
         {
-            Assert.IsFalse(LegacyFirewallCleanup.TryParseLegacyPort(bindPrefix, out _));
+            Assert.IsFalse(LegacyFirewallReview.TryParseLegacyPort(bindPrefix, out _));
         }
 
         [TestMethod]
-        public void Upgrade_RemovesOnlyTheLegacyRule_WithCustomPort_AndPreservesHomonyms()
+        public void Upgrade_CreationDisabled_WithIdenticalNetworkTeamRule_RemovesNothing()
         {
-            var legacy = LegacyRule("9443");
+            // 1.0.0.0 instalada com CREATEFIREWALLRULE=0 (padrão): gravou BindPrefix, mas não criou regra.
+            // A equipe de rede criou depois uma regra idêntica na mesma porta. Ela não pode ser apagada.
+            var networkTeam = LegacyRule("8443");
+            var reader = new FakeReader(networkTeam);
+
+            var report = LegacyFirewallReview.Run("https://+:8443/agent/", reader);
+
+            CollectionAssert.AreEqual(new[] { networkTeam }, reader.Rules, "Zero remoções automáticas.");
+            Assert.AreEqual(1, report.MatchingLegacyShape.Count);
+            StringAssert.Contains(report.MatchingLegacyShape.Single(), "autoria não é comprovável");
+            Assert.IsTrue(report.PendingReview);
+            Assert.AreEqual(3, report.ExitCode);
+            Assert.IsTrue(report.Messages.Any(m => m.StartsWith("Nenhuma regra removida", StringComparison.Ordinal)));
+            Assert.IsTrue(report.Messages.Any(m => m.StartsWith("PENDENTE", StringComparison.Ordinal)));
+        }
+
+        [TestMethod]
+        public void Upgrade_TwoIdenticalMatches_CustomPort_RemovesNothing_AndListsBoth()
+        {
+            var first = LegacyRule("9443");
+            var second = LegacyRule("9443");
+            var reader = new FakeReader(first, second);
+
+            var report = LegacyFirewallReview.Run("https://+:9443/agent/", reader);
+
+            Assert.AreEqual(2, reader.Rules.Count, "Zero remoções automáticas.");
+            Assert.AreEqual(2, report.MatchingLegacyShape.Count);
+            Assert.AreEqual(0, report.OtherHomonyms.Count);
+            Assert.AreEqual(3, report.ExitCode);
+            StringAssert.Contains(report.Messages.Single(m => m.StartsWith("Porta", StringComparison.Ordinal)), "9443");
+        }
+
+        [TestMethod]
+        public void Upgrade_ClassifiesEveryHomonym_WithoutRemovingAny()
+        {
+            var legacyShape = LegacyRule("9443");
             var networkTeam = LegacyRule("9443");
             networkTeam.Grouping = "Equipe de Rede";
             var otherPort = LegacyRule("8443");
@@ -116,48 +151,44 @@ namespace DirectoryAnalyzer.Agent.Tests
             restricted.RemoteAddresses = "10.0.0.0/255.0.0.0";
             var outbound = LegacyRule("9443");
             outbound.Direction = 2;
-            var store = new FakeStore(legacy, networkTeam, otherPort, withProgram, restricted, outbound);
+            var reader = new FakeReader(legacyShape, networkTeam, otherPort, withProgram, restricted, outbound);
 
-            var report = LegacyFirewallCleanup.Run("https://+:9443/agent/", store);
+            var report = LegacyFirewallReview.Run("https://+:9443/agent/", reader);
 
-            CollectionAssert.AreEqual(new[] { legacy }, store.Removed);
-            Assert.AreEqual(5, store.Rules.Count);
-            Assert.AreEqual(5, report.Preserved.Count);
-            Assert.IsTrue(report.PendingReview);
+            Assert.AreEqual(6, reader.Rules.Count);
+            Assert.AreEqual(1, report.MatchingLegacyShape.Count);
+            Assert.AreEqual(5, report.OtherHomonyms.Count);
+            Assert.IsTrue(report.OtherHomonyms.Any(p => p.Contains("pertence a um grupo")));
+            Assert.IsTrue(report.OtherHomonyms.Any(p => p.Contains("porta local 8443 diferente")));
             Assert.AreEqual(3, report.ExitCode);
-            Assert.IsTrue(report.Preserved.Any(p => p.Contains("pertence a um grupo")));
-            Assert.IsTrue(report.Preserved.Any(p => p.Contains("porta local 8443 diferente")));
         }
 
         [TestMethod]
-        public void Upgrade_WithOnlyTheLegacyRule_RemovesItWithoutPending()
+        public void UncertainPort_ListsEveryHomonym_AndReportsPending()
         {
-            var store = new FakeStore(LegacyRule("8443"));
-            var report = LegacyFirewallCleanup.Run("https://+:8443/agent/", store);
+            var reader = new FakeReader(LegacyRule("8443"));
+            var report = LegacyFirewallReview.Run(null, reader);
 
-            Assert.AreEqual(0, store.Rules.Count);
+            Assert.AreEqual(1, reader.Rules.Count);
+            Assert.AreEqual(0, report.MatchingLegacyShape.Count);
+            StringAssert.Contains(report.OtherHomonyms.Single(), "porta da 1.0.0.0 indeterminada");
+            Assert.IsTrue(report.PendingReview);
+        }
+
+        [TestMethod]
+        public void NoHomonym_NothingPending()
+        {
+            var report = LegacyFirewallReview.Run("https://+:8443/agent/", new FakeReader());
             Assert.IsFalse(report.PendingReview);
             Assert.AreEqual(0, report.ExitCode);
         }
 
         [TestMethod]
-        public void UncertainOrigin_PreservesEveryHomonym_AndReportsPending()
+        public void FirewallReader_ExposesNoWriteOperation()
         {
-            var store = new FakeStore(LegacyRule("8443"));
-            var report = LegacyFirewallCleanup.Run(null, store);
-
-            Assert.AreEqual(0, store.Removed.Count);
-            Assert.AreEqual(1, store.Rules.Count);
-            Assert.IsTrue(report.PendingReview);
-            StringAssert.Contains(report.Preserved.Single(), "origem incerta");
-        }
-
-        [TestMethod]
-        public void HomonymOnAnotherPort_IsPreservedEvenIfIdenticalOtherwise()
-        {
-            var store = new FakeStore(LegacyRule("8443"));
-            LegacyFirewallCleanup.Run("https://+:9443/agent/", store);
-            Assert.AreEqual(1, store.Rules.Count);
+            var methods = typeof(IFirewallRuleReader).GetMethods().Select(m => m.Name).ToArray();
+            CollectionAssert.AreEqual(new[] { nameof(IFirewallRuleReader.FindByName) }, methods);
+            Assert.IsNull(typeof(FirewallRuleInfo).GetProperty("Handle"), "Sem objeto nativo, não há como alterar a regra lida.");
         }
 
         // ---------- Configuração legada ----------
@@ -191,20 +222,13 @@ namespace DirectoryAnalyzer.Agent.Tests
             }
         }
 
-        private sealed class FakeStore : IFirewallRuleStore
+        private sealed class FakeReader : IFirewallRuleReader
         {
-            public FakeStore(params FirewallRuleInfo[] rules) => Rules = rules.ToList();
+            public FakeReader(params FirewallRuleInfo[] rules) => Rules = rules.ToList();
 
             public List<FirewallRuleInfo> Rules { get; }
-            public List<FirewallRuleInfo> Removed { get; } = new List<FirewallRuleInfo>();
 
             public IReadOnlyList<FirewallRuleInfo> FindByName(string name) => Rules.Where(r => r.Name == name).ToList();
-
-            public void Remove(FirewallRuleInfo rule)
-            {
-                Assert.IsTrue(Rules.Remove(rule));
-                Removed.Add(rule);
-            }
         }
     }
 }

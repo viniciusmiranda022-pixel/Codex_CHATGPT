@@ -58,14 +58,16 @@ msiexec /x DirectoryAnalyzer.Agent.msi /qn /l*v uninstall.log
 ## Atualização a partir da 1.0.0.0
 
 * Somente na atualização (a 1.0.0.0 instalada e o `BindPrefix` dela em `WOW6432Node`), o agente instalado, como
-  SYSTEM (`DirectoryAnalyzer.Agent.exe --remove-legacy-firewall-rule`), remove a regra de entrada que a 1.0.0.0
-  criou com `CREATEFIREWALLRULE=1`. A regra é identificada pelo nome `DirectoryAnalyzer Agent`, por `dir=in`,
-  `allow` e TCP, pela porta do `BindPrefix` antigo (inclusive uma porta personalizada) e pela ausência de programa,
-  serviço, grupo, descrição, endereços ou perfis restritos.
-* Regras homônimas com qualquer outra característica são **preservadas** e listadas em
-  `%ProgramData%\DirectoryAnalyzerAgent\Logs\legacy-firewall-cleanup.log` como `PRESERVADA (revisar)`. Se a porta
-  antiga não puder ser determinada, nada é removido e a pendência fica registrada. A instalação limpa não altera
-  o firewall.
+  SYSTEM (`DirectoryAnalyzer.Agent.exe --review-legacy-firewall-rule`), **revisa** as regras de entrada com o nome
+  `DirectoryAnalyzer Agent` e **não remove nenhuma**. A 1.0.0.0 gravava o `BindPrefix` mesmo com
+  `CREATEFIREWALLRULE=0` (padrão) e não registrava se criou a regra. Por isso, uma regra idêntica criada pela equipe
+  de rede na mesma porta não se distingue da regra do produto.
+* Cada homônima é listada em `%ProgramData%\DirectoryAnalyzerAgent\Logs\legacy-firewall-review.log` como
+  `PRESERVADA (revisar)`. As que têm exatamente a forma da 1.0.0.0 (`dir=in`, `allow`, TCP, porta do `BindPrefix`
+  antigo, sem programa, serviço, grupo, descrição, endereços ou perfis restritos) são indicadas como tal. O
+  administrador confere a origem e, se a regra for do produto, a remove manualmente, por exemplo com
+  `Get-NetFirewallRule -DisplayName 'DirectoryAnalyzer Agent' | Get-NetFirewallPortFilter` e
+  `Remove-NetFirewallRule -Name <Name da regra conferida>`. A instalação limpa não executa a revisão.
 * A reserva de URL e o binding TLS do listener antigo, se tiverem sido criados manualmente, devem ser removidos
   à parte: `netsh http delete urlacl url=https://+:8443/agent/` e `netsh http delete sslcert ipport=0.0.0.0:8443`.
 * Valores antigos em `HKLM\SOFTWARE\WOW6432Node\DirectoryAnalyzer\Agent` (MSI x86) não são lidos pelo agente.

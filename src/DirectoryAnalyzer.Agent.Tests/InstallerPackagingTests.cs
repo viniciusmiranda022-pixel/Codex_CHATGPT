@@ -150,7 +150,7 @@ namespace DirectoryAnalyzer.Agent.Tests
                 CollectionAssert.DoesNotContain(registryNames, legacy);
             }
 
-            // A única ação de firewall REMOVE a regra de entrada deixada pela versão anterior; nenhuma cria regra.
+            // A única ação ligada ao firewall só REVISA a regra da versão anterior; nenhuma cria ou remove regra.
             var commands = xml.Descendants(Wix + "CustomAction").Select(c => Attr(c, "ExeCommand")).Where(c => c.Length > 0).ToList();
             Assert.IsFalse(commands.Any(c => c.Contains("add rule", StringComparison.OrdinalIgnoreCase)));
             Assert.IsFalse(commands.Any(c => c.Contains("urlacl", StringComparison.OrdinalIgnoreCase)));
@@ -180,16 +180,16 @@ namespace DirectoryAnalyzer.Agent.Tests
         }
 
         [TestMethod]
-        public void LegacyFirewallCleanup_RunsOnlyOnUpgradeFrom100_ThroughTheValidatingAgentMode()
+        public void LegacyFirewallReview_RunsOnlyOnUpgradeFrom100_ThroughTheValidatingAgentMode()
         {
             var xml = ProductWxs;
-            var action = xml.Descendants(Wix + "CustomAction").Single(c => Attr(c, "Id") == "RemoveLegacyInboundFirewallRule");
+            var action = xml.Descendants(Wix + "CustomAction").Single(c => Attr(c, "Id") == "ReviewLegacyInboundFirewallRule");
             Assert.AreEqual("AgentExe", Attr(action, "FileKey"));
             Assert.AreEqual("deferred", Attr(action, "Execute"));
             Assert.AreEqual("no", Attr(action, "Impersonate"));
-            Assert.AreEqual("--remove-legacy-firewall-rule --legacy-bind-prefix \"[LEGACY_BINDPREFIX]\"", Attr(action, "ExeCommand"));
+            Assert.AreEqual("--review-legacy-firewall-rule --legacy-bind-prefix \"[LEGACY_BINDPREFIX]\"", Attr(action, "ExeCommand"));
 
-            var condition = xml.Descendants(Wix + "Custom").Single(c => Attr(c, "Action") == "RemoveLegacyInboundFirewallRule").Value;
+            var condition = xml.Descendants(Wix + "Custom").Single(c => Attr(c, "Action") == "ReviewLegacyInboundFirewallRule").Value;
             StringAssert.Contains(condition, "WIX_UPGRADE_DETECTED");
             StringAssert.Contains(condition, "LEGACY_BINDPREFIX");
             StringAssert.Contains(condition, "NOT REMOVE~=\"ALL\"");
@@ -200,9 +200,18 @@ namespace DirectoryAnalyzer.Agent.Tests
             Assert.AreEqual("no", Attr(search, "Win64"));
 
             var program = File.ReadAllText(Path.Combine(SrcDir, "DirectoryAnalyzer.Agent", "Program.cs"));
-            StringAssert.Contains(program, "\"--remove-legacy-firewall-rule\"");
+            StringAssert.Contains(program, "\"--review-legacy-firewall-rule\"");
             StringAssert.Contains(program, "\"--legacy-bind-prefix\"");
-            StringAssert.Contains(program, "LegacyFirewallCleanup.Run(");
+            StringAssert.Contains(program, "LegacyFirewallReview.Run(");
+
+            // Revisão somente leitura (#48, comentário 7264523822): nenhum caminho do agente remove ou altera regras.
+            var setupDir = Path.Combine(SrcDir, "DirectoryAnalyzer.Agent", "Setup");
+            foreach (var source in new[] { program }.Concat(Directory.GetFiles(setupDir, "*.cs").Select(File.ReadAllText)))
+            {
+                Assert.IsFalse(source.Contains("Rules.Remove", StringComparison.Ordinal), "O agente não pode remover regras de firewall.");
+                Assert.IsFalse(source.Contains(".Name =", StringComparison.Ordinal), "O agente não pode renomear regras de firewall.");
+                Assert.IsFalse(source.Contains("Rules.Add", StringComparison.Ordinal));
+            }
         }
 
         [TestMethod]

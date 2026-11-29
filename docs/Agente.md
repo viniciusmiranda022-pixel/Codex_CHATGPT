@@ -164,9 +164,9 @@ Testes: `dotnet test src/DirectoryAnalyzer.Agent.Tests` (net8.0, dados sintétic
 
 ## Regras de firewall
 * O agente só abre conexão **de saída** HTTPS para o Broker. O MSI não cria regra de entrada.
-* Na instalação/atualização, o MSI remove a regra de entrada `DirectoryAnalyzer Agent` deixada pela versão 1.0.0.0.
+* Na atualização da 1.0.0.0, o MSI apenas revisa e registra as regras de entrada `DirectoryAnalyzer Agent`. Nenhuma é removida automaticamente, porque a 1.0.0.0 não registrava se criou a regra. A remoção fica com o administrador (ver `src/Installer/README.md`).
 
-**Provas:** `Product.wxs` (CustomAction `RemoveLegacyInboundFirewallRule`).
+**Provas:** `Product.wxs` (CustomAction `ReviewLegacyInboundFirewallRule`), `Setup/LegacyFirewallReview.cs`.
 
 ## Teste ponta-a-ponta
 ### Opção 1: AnalyzerClient

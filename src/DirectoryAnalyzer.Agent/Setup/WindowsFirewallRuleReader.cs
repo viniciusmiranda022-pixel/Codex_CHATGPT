@@ -4,15 +4,15 @@ using System.Collections.Generic;
 namespace DirectoryAnalyzer.Agent.Setup
 {
     /// <summary>
-    /// Acesso à API de firewall do Windows (HNetCfg.FwPolicy2). Usado somente pelo modo
-    /// --remove-legacy-firewall-rule, executado pelo MSI como SYSTEM numa atualização. O serviço
-    /// (NetworkService) nunca chama este código.
+    /// Leitura da API de firewall do Windows (HNetCfg.FwPolicy2). Usado somente pelo modo
+    /// --review-legacy-firewall-rule, executado pelo MSI como SYSTEM numa atualização. Somente leitura:
+    /// não renomeia, altera nem remove regras. O serviço (NetworkService) nunca chama este código.
     /// </summary>
-    internal sealed class WindowsFirewallRuleStore : IFirewallRuleStore
+    internal sealed class WindowsFirewallRuleReader : IFirewallRuleReader
     {
         private readonly dynamic _policy;
 
-        public WindowsFirewallRuleStore()
+        public WindowsFirewallRuleReader()
         {
             var type = Type.GetTypeFromProgID("HNetCfg.FwPolicy2", throwOnError: true);
             _policy = Activator.CreateInstance(type);
@@ -42,21 +42,11 @@ namespace DirectoryAnalyzer.Agent.Setup
                     ServiceName = rule.serviceName,
                     Grouping = rule.Grouping,
                     Description = rule.Description,
-                    Profiles = (int)rule.Profiles,
-                    Handle = rule
+                    Profiles = (int)rule.Profiles
                 });
             }
 
             return list;
-        }
-
-        public void Remove(FirewallRuleInfo rule)
-        {
-            // INetFwRules.Remove(name) apaga por nome; renomear antes garante que só esta regra saia.
-            dynamic native = rule.Handle;
-            var unique = LegacyFirewallCleanup.LegacyRuleName + " (1.0.0.0 legado " + Guid.NewGuid().ToString("N") + ")";
-            native.Name = unique;
-            _policy.Rules.Remove(unique);
         }
     }
 }

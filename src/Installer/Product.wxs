@@ -181,23 +181,23 @@
 
     <!--
       Somente numa ATUALIZAÇÃO a partir da 1.0.0.0 (WIX_UPGRADE_DETECTED e BindPrefix legado presentes), o
-      próprio agente instalado, como SYSTEM, remove a regra de entrada que aquela versão criou com
-      CREATEFIREWALLRULE=1, identificada por nome + dir=in + allow + TCP + porta do BindPrefix legado
-      (inclusive porta personalizada) + sem programa, serviço, grupo, descrição, endereços ou perfis
-      restritos (Setup/LegacyFirewallCleanup.cs). Regras homônimas diferentes são preservadas e listadas em
-      ProgramData\DirectoryAnalyzerAgent\Logs\legacy-firewall-cleanup.log. Instalação limpa não toca no
-      firewall. O valor do registro vai como um único argumento e é validado pelo agente (sem shell).
-      Return="ignore": a ausência da regra (caso padrão) ou uma pendência não interrompe a atualização.
+      próprio agente instalado, como SYSTEM, REVISA as regras de entrada "DirectoryAnalyzer Agent" e não remove
+      nenhuma (Setup/LegacyFirewallReview.cs). A 1.0.0.0 gravava o BindPrefix mesmo com CREATEFIREWALLRULE=0 e
+      não registrava se criou a regra, então uma regra idêntica da equipe de rede não é distinguível. Cada
+      homônima é listada em ProgramData\DirectoryAnalyzerAgent\Logs\legacy-firewall-review.log, indicando as
+      que têm a forma da 1.0.0.0; a remoção fica com o administrador. Instalação limpa não executa esta ação.
+      O valor do registro vai como um único argumento e é validado pelo agente (sem shell).
+      Return="ignore": a pendência (código 3) não interrompe a atualização.
     -->
-    <CustomAction Id="RemoveLegacyInboundFirewallRule"
+    <CustomAction Id="ReviewLegacyInboundFirewallRule"
                   FileKey="AgentExe"
                   Execute="deferred"
                   Impersonate="no"
                   Return="ignore"
-                  ExeCommand="--remove-legacy-firewall-rule --legacy-bind-prefix &quot;[LEGACY_BINDPREFIX]&quot;" />
+                  ExeCommand="--review-legacy-firewall-rule --legacy-bind-prefix &quot;[LEGACY_BINDPREFIX]&quot;" />
 
     <InstallExecuteSequence>
-      <Custom Action="RemoveLegacyInboundFirewallRule" After="InstallFiles">WIX_UPGRADE_DETECTED AND LEGACY_BINDPREFIX AND NOT REMOVE~="ALL"</Custom>
+      <Custom Action="ReviewLegacyInboundFirewallRule" After="InstallFiles">WIX_UPGRADE_DETECTED AND LEGACY_BINDPREFIX AND NOT REMOVE~="ALL"</Custom>
     </InstallExecuteSequence>
 
     <Feature Id="AgentFeature" Title="DirectoryAnalyzer Agent" Level="1">

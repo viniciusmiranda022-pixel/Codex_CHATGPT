@@ -14,7 +14,7 @@
   <ItemGroup>
     <Compile Include="..\DirectoryAnalyzer.Agent\Modules\*.cs" Link="Linked\Agent\%(Filename)%(Extension)" />
     <Compile Include="..\DirectoryAnalyzer.Agent\Broker\*.cs" Link="Linked\Agent\Broker\%(Filename)%(Extension)" />
-    <Compile Include="..\DirectoryAnalyzer.Agent\Setup\LegacyFirewallCleanup.cs" Link="Linked\Agent\Setup\LegacyFirewallCleanup.cs" />
+    <Compile Include="..\DirectoryAnalyzer.Agent\Setup\LegacyFirewallReview.cs" Link="Linked\Agent\Setup\LegacyFirewallReview.cs" />
     <Compile Include="..\DirectoryAnalyzer.Agent.Contracts\Services\ConfigurationResolver.cs" Link="Linked\AgentContracts\ConfigurationResolver.cs" />
     <Compile Include="..\DirectoryAnalyzer.Agent.Contracts\Services\PathPolicy.cs" Link="Linked\AgentContracts\PathPolicy.cs" />
     <Compile Include="..\DirectoryAnalyzer.UI\Services\BrokerJobService.cs" Link="Linked\UI\BrokerJobService.cs" />

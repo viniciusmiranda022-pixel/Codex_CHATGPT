@@ -12,14 +12,14 @@ namespace DirectoryAnalyzer.Agent
         /// <summary>Código de saída quando a configuração é recusada localmente (nenhuma conexão foi tentada).</summary>
         internal const int InvalidConfigurationExitCode = 78;
 
-        internal const string RemoveLegacyFirewallFlag = "--remove-legacy-firewall-rule";
+        internal const string ReviewLegacyFirewallFlag = "--review-legacy-firewall-rule";
         internal const string LegacyBindPrefixFlag = "--legacy-bind-prefix";
 
         private static int Main(string[] args)
         {
-            if (args != null && args.Length > 0 && string.Equals(args[0], RemoveLegacyFirewallFlag, StringComparison.Ordinal))
+            if (args != null && args.Length > 0 && string.Equals(args[0], ReviewLegacyFirewallFlag, StringComparison.Ordinal))
             {
-                return RunLegacyFirewallCleanup(args);
+                return RunLegacyFirewallReview(args);
             }
 
             if (HasDoctorFlag(args))
@@ -68,34 +68,35 @@ namespace DirectoryAnalyzer.Agent
 
         /// <summary>
         /// Executado pelo MSI (SYSTEM) somente numa atualização a partir da 1.0.0.0. Aceita exatamente
-        /// "--remove-legacy-firewall-rule --legacy-bind-prefix VALOR"; qualquer outra forma não remove nada.
+        /// "--review-legacy-firewall-rule --legacy-bind-prefix VALOR". Somente leitura: lista as regras
+        /// homônimas da 1.0.0.0 no log e devolve 3 quando há pendência; nunca remove regras.
         /// </summary>
-        private static int RunLegacyFirewallCleanup(string[] args)
+        private static int RunLegacyFirewallReview(string[] args)
         {
             var policy = new PathPolicy();
-            var reportPath = Path.Combine(Path.GetDirectoryName(policy.DefaultAgentLogPath) ?? policy.ProgramDataRoot, "legacy-firewall-cleanup.log");
-            var lines = new System.Collections.Generic.List<string> { $"{DateTime.UtcNow:O} Limpeza da regra de entrada da 1.0.0.0" };
+            var reportPath = Path.Combine(Path.GetDirectoryName(policy.DefaultAgentLogPath) ?? policy.ProgramDataRoot, "legacy-firewall-review.log");
+            var lines = new System.Collections.Generic.List<string> { $"{DateTime.UtcNow:O} Revisão da regra de entrada da 1.0.0.0 (somente leitura)" };
             var exitCode = 0;
             try
             {
                 var bindPrefix = args.Length == 3 && string.Equals(args[1], LegacyBindPrefixFlag, StringComparison.Ordinal) ? args[2] : null;
                 if (args.Length != 3 || bindPrefix == null)
                 {
-                    lines.Add("Argumentos inesperados; nenhuma regra removida.");
+                    lines.Add("Argumentos inesperados; nada foi verificado.");
                     exitCode = 2;
                 }
                 else
                 {
-                    var report = LegacyFirewallCleanup.Run(bindPrefix, new WindowsFirewallRuleStore());
+                    var report = LegacyFirewallReview.Run(bindPrefix, new WindowsFirewallRuleReader());
                     lines.AddRange(report.Messages);
-                    lines.AddRange(report.Removed.ConvertAll(r => "Removida: " + r));
-                    lines.AddRange(report.Preserved.ConvertAll(r => "PRESERVADA (revisar): " + r));
+                    lines.AddRange(report.MatchingLegacyShape.ConvertAll(r => "PRESERVADA (revisar): " + r));
+                    lines.AddRange(report.OtherHomonyms.ConvertAll(r => "PRESERVADA (revisar): " + r));
                     exitCode = report.ExitCode;
                 }
             }
             catch (Exception ex)
             {
-                lines.Add($"Falha: {ex.GetType().Name}: {ex.Message}. Nenhuma regra foi removida por esta etapa.");
+                lines.Add($"Falha: {ex.GetType().Name}: {ex.Message}. Nenhuma regra foi alterada.");
                 exitCode = 1;
             }
 

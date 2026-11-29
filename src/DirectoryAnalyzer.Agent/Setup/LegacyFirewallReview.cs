@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace DirectoryAnalyzer.Agent.Setup
@@ -28,43 +27,47 @@ namespace DirectoryAnalyzer.Agent.Setup
         public string Description { get; set; }
         public int Profiles { get; set; }
 
-        /// <summary>Objeto nativo (INetFwRule) para a remoção; não usado na classificação.</summary>
-        public object Handle { get; set; }
-
         public override string ToString()
             => $"'{Name}' dir={Direction} action={Action} protocol={Protocol} localport={LocalPorts} program={ApplicationName ?? "-"} service={ServiceName ?? "-"} group={Grouping ?? "-"}";
     }
 
-    public interface IFirewallRuleStore
+    /// <summary>
+    /// Leitura das regras de firewall. Não há operação de remoção: a revisão da 1.0.0.0 só inventaria e
+    /// registra (issue #48, comentário 7264523822).
+    /// </summary>
+    public interface IFirewallRuleReader
     {
         IReadOnlyList<FirewallRuleInfo> FindByName(string name);
-
-        /// <summary>Remove exatamente esta regra (não todas as homônimas).</summary>
-        void Remove(FirewallRuleInfo rule);
     }
 
-    public sealed class LegacyCleanupReport
+    public sealed class LegacyReviewReport
     {
-        public List<FirewallRuleInfo> Removed { get; } = new List<FirewallRuleInfo>();
-        public List<string> Preserved { get; } = new List<string>();
+        /// <summary>Regras com exatamente a forma criada pela 1.0.0.0 nesta porta. Preservadas: a autoria não é comprovável.</summary>
+        public List<string> MatchingLegacyShape { get; } = new List<string>();
+
+        /// <summary>Regras homônimas com outra forma. Preservadas.</summary>
+        public List<string> OtherHomonyms { get; } = new List<string>();
+
         public List<string> Messages { get; } = new List<string>();
 
-        /// <summary>Há regra homônima preservada ou origem incerta: o administrador precisa conferir.</summary>
-        public bool PendingReview { get; set; }
+        /// <summary>Há ao menos uma regra homônima: o administrador decide se a remove.</summary>
+        public bool PendingReview => MatchingLegacyShape.Count > 0 || OtherHomonyms.Count > 0;
 
         public int ExitCode => PendingReview ? 3 : 0;
     }
 
     /// <summary>
-    /// Remove, numa atualização da 1.0.0.0, somente a regra de entrada que aquela versão criou com
+    /// Revisão, numa atualização da 1.0.0.0, da regra de entrada que aquela versão PODERIA ter criado com
     /// <c>netsh advfirewall firewall add rule name="DirectoryAnalyzer Agent" dir=in action=allow protocol=TCP localport=[LISTENPORT]</c>.
-    /// A porta vem do BindPrefix gravado pela 1.0.0.0 (https://+:PORT/agent/), inclusive porta personalizada.
-    /// Qualquer regra homônima com outra porta, programa, serviço, grupo, descrição, endereços ou perfis
-    /// é preservada e informada. Se a porta não puder ser determinada, nada é removido.
+    /// Nenhuma regra é removida. A 1.0.0.0 gravava o BindPrefix mesmo com CREATEFIREWALLRULE=0 (padrão) e
+    /// não registrava se criou a regra; uma regra idêntica criada pela equipe de rede na mesma porta é
+    /// indistinguível. Sem evidência independente de propriedade, a remoção fica com o administrador: o
+    /// agente lista cada homônima, indica as que têm a forma da 1.0.0.0 e devolve o código de pendência.
     /// </summary>
-    public static class LegacyFirewallCleanup
+    public static class LegacyFirewallReview
     {
         public const string LegacyRuleName = "DirectoryAnalyzer Agent";
+        public const string OwnershipUnproven = "forma idêntica à da 1.0.0.0, mas a autoria não é comprovável (a 1.0.0.0 não registrava CREATEFIREWALLRULE); remoção a cargo do administrador";
         private static readonly Regex LegacyBindPrefix = new Regex(@"^https://\+:(?<port>[0-9]{1,5})/agent/$", RegexOptions.CultureInvariant);
 
         public static bool TryParseLegacyPort(string bindPrefix, out int port)
@@ -82,7 +85,7 @@ namespace DirectoryAnalyzer.Agent.Setup
         }
 
         /// <summary>null quando a regra tem exatamente a forma criada pela 1.0.0.0 nesta porta; senão, o motivo.</summary>
-        public static string WhyNotLegacy(FirewallRuleInfo rule, int legacyPort)
+        public static string WhyNotLegacyShape(FirewallRuleInfo rule, int legacyPort)
         {
             if (rule == null) return "regra nula";
             if (!string.Equals(rule.Name, LegacyRuleName, StringComparison.Ordinal)) return "nome diferente";
@@ -100,39 +103,41 @@ namespace DirectoryAnalyzer.Agent.Setup
             return null;
         }
 
-        public static LegacyCleanupReport Run(string legacyBindPrefix, IFirewallRuleStore store)
+        public static LegacyReviewReport Run(string legacyBindPrefix, IFirewallRuleReader reader)
         {
-            if (store == null) throw new ArgumentNullException(nameof(store));
-            var report = new LegacyCleanupReport();
+            if (reader == null) throw new ArgumentNullException(nameof(reader));
+            var report = new LegacyReviewReport();
+            var homonyms = reader.FindByName(LegacyRuleName);
+            var portKnown = TryParseLegacyPort(legacyBindPrefix, out var port);
 
-            if (!TryParseLegacyPort(legacyBindPrefix, out var port))
+            foreach (var rule in homonyms)
             {
-                var homonyms = store.FindByName(LegacyRuleName);
-                report.PendingReview = homonyms.Count > 0;
-                report.Messages.Add("BindPrefix da 1.0.0.0 ausente ou fora do formato https://+:PORTA/agent/; nenhuma regra removida.");
-                foreach (var rule in homonyms)
+                if (!portKnown)
                 {
-                    report.Preserved.Add($"{rule} — origem incerta");
-                }
-
-                return report;
-            }
-
-            foreach (var rule in store.FindByName(LegacyRuleName).ToList())
-            {
-                var reason = WhyNotLegacy(rule, port);
-                if (reason != null)
-                {
-                    report.Preserved.Add($"{rule} — {reason}");
-                    report.PendingReview = true;
+                    report.OtherHomonyms.Add($"{rule} — porta da 1.0.0.0 indeterminada");
                     continue;
                 }
 
-                store.Remove(rule);
-                report.Removed.Add(rule);
+                var reason = WhyNotLegacyShape(rule, port);
+                if (reason == null)
+                {
+                    report.MatchingLegacyShape.Add($"{rule} — {OwnershipUnproven}");
+                }
+                else
+                {
+                    report.OtherHomonyms.Add($"{rule} — {reason}");
+                }
             }
 
-            report.Messages.Add($"Porta da 1.0.0.0: {port}. Removidas: {report.Removed.Count}. Preservadas: {report.Preserved.Count}.");
+            report.Messages.Add(portKnown
+                ? $"Porta da 1.0.0.0: {port}."
+                : "BindPrefix da 1.0.0.0 ausente ou fora do formato https://+:PORTA/agent/.");
+            report.Messages.Add($"Nenhuma regra removida. Com a forma da 1.0.0.0: {report.MatchingLegacyShape.Count}. Outras homônimas: {report.OtherHomonyms.Count}.");
+            if (report.PendingReview)
+            {
+                report.Messages.Add($"PENDENTE: o administrador confere a origem de cada regra '{LegacyRuleName}' e a remove manualmente, se for do produto.");
+            }
+
             return report;
         }
 
