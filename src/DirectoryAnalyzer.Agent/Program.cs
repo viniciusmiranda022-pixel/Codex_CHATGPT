@@ -1,14 +1,27 @@
 using System;
 using System.IO;
 using System.ServiceProcess;
+using DirectoryAnalyzer.Agent.Broker;
 using DirectoryAnalyzer.Agent.Contracts.Services;
+using DirectoryAnalyzer.Agent.Setup;
 
 namespace DirectoryAnalyzer.Agent
 {
     internal static class Program
     {
+        /// <summary>Código de saída quando a configuração é recusada localmente (nenhuma conexão foi tentada).</summary>
+        internal const int InvalidConfigurationExitCode = 78;
+
+        internal const string ReviewLegacyFirewallFlag = "--review-legacy-firewall-rule";
+        internal const string LegacyBindPrefixFlag = "--legacy-bind-prefix";
+
         private static int Main(string[] args)
         {
+            if (args != null && args.Length > 0 && string.Equals(args[0], ReviewLegacyFirewallFlag, StringComparison.Ordinal))
+            {
+                return RunLegacyFirewallReview(args);
+            }
+
             if (HasDoctorFlag(args))
             {
                 return RunDoctor();
@@ -16,13 +29,23 @@ namespace DirectoryAnalyzer.Agent
 
             var policy = new PathPolicy();
             var resolver = new ConfigurationResolver(policy);
-            var resolution = resolver.ResolveAgentConfig();
-            var loadResult = AgentConfigLoader.Load(resolution.SelectedPath);
+            // Só a pasta protegida pelo MSI e o registro: o caminho legado (gravável por usuários) é ignorado,
+            // e a configuração montada do registro não é gravada em disco (a conta do serviço só lê a pasta).
+            var resolution = resolver.ResolveAgentConfig(allowLegacyMigration: false);
+            var loadResult = AgentConfigLoader.Load(resolution.SelectedPath, persistWhenMissing: false);
             var config = loadResult.Config;
             System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.Tls12;
 
             var logger = new AgentLogger(config.LogPath);
             LogResolution(logger, resolution, loadResult);
+
+            if (!BrokerEndpointPolicy.TryValidate(config.BrokerUrl, out _, out var endpointError))
+            {
+                var message = $"Configuração recusada antes de qualquer conexão: {endpointError} Corrija HKLM\\SOFTWARE\\DirectoryAnalyzer\\Agent\\BrokerUrl.";
+                TryWriteLog(logger, AgentLogger.Create("config", "BrokerUrl", string.Empty, string.Empty, 0, "Error", null, message));
+                Console.Error.WriteLine(message);
+                return InvalidConfigurationExitCode;
+            }
 
             if (Environment.UserInteractive)
             {
@@ -43,11 +66,62 @@ namespace DirectoryAnalyzer.Agent
             return 0;
         }
 
+        /// <summary>
+        /// Executado pelo MSI (SYSTEM) somente numa atualização a partir da 1.0.0.0. Aceita exatamente
+        /// "--review-legacy-firewall-rule --legacy-bind-prefix VALOR". Somente leitura: lista as regras
+        /// homônimas da 1.0.0.0 no log e devolve 3 quando há pendência; nunca remove regras.
+        /// </summary>
+        private static int RunLegacyFirewallReview(string[] args)
+        {
+            var policy = new PathPolicy();
+            var reportPath = Path.Combine(Path.GetDirectoryName(policy.DefaultAgentLogPath) ?? policy.ProgramDataRoot, "legacy-firewall-review.log");
+            var lines = new System.Collections.Generic.List<string> { $"{DateTime.UtcNow:O} Revisão da regra de entrada da 1.0.0.0 (somente leitura)" };
+            var exitCode = 0;
+            try
+            {
+                var bindPrefix = args.Length == 3 && string.Equals(args[1], LegacyBindPrefixFlag, StringComparison.Ordinal) ? args[2] : null;
+                if (args.Length != 3 || bindPrefix == null)
+                {
+                    lines.Add("Argumentos inesperados; nada foi verificado.");
+                    exitCode = 2;
+                }
+                else
+                {
+                    var report = LegacyFirewallReview.Run(bindPrefix, new WindowsFirewallRuleReader());
+                    lines.AddRange(report.Messages);
+                    lines.AddRange(report.MatchingLegacyShape.ConvertAll(r => "PRESERVADA (revisar): " + r));
+                    lines.AddRange(report.OtherHomonyms.ConvertAll(r => "PRESERVADA (revisar): " + r));
+                    exitCode = report.ExitCode;
+                }
+            }
+            catch (Exception ex)
+            {
+                lines.Add($"Falha: {ex.GetType().Name}: {ex.Message}. Nenhuma regra foi alterada.");
+                exitCode = 1;
+            }
+
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(reportPath));
+                File.AppendAllLines(reportPath, lines);
+            }
+            catch
+            {
+            }
+
+            foreach (var line in lines)
+            {
+                Console.WriteLine(line);
+            }
+
+            return exitCode;
+        }
+
         private static int RunDoctor()
         {
             var policy = new PathPolicy();
             var resolver = new ConfigurationResolver(policy);
-            var resolution = resolver.ResolveAgentConfig();
+            var resolution = resolver.ResolveAgentConfig(allowLegacyMigration: false);
             var defaultLogPath = policy.DefaultAgentLogPath;
             var logger = new AgentLogger(defaultLogPath);
             var failures = 0;
@@ -57,7 +131,7 @@ namespace DirectoryAnalyzer.Agent
             WriteDiagnostic(logger, $"Precedência: {string.Join(", ", resolution.PrecedenceOrder)}. Fonte: {resolution.Source}.");
             LogMigration(logger, resolution);
 
-            if (!AgentConfigLoader.TryLoad(resolution.SelectedPath, out var loadResult, out var error))
+            if (!AgentConfigLoader.TryLoad(resolution.SelectedPath, false, out var loadResult, out var error))
             {
                 failures++;
                 WriteDiagnostic(logger, $"Falha ao ler JSON de config em {resolution.SelectedPath}. Erro: {error}");
@@ -81,6 +155,12 @@ namespace DirectoryAnalyzer.Agent
             {
                 failures++;
                 WriteDiagnostic(logger, $"Campos obrigatórios ausentes ou inválidos: {string.Join("; ", validationErrors)}");
+            }
+
+            if (!BrokerEndpointPolicy.TryValidate(config.BrokerUrl, out _, out var endpointError))
+            {
+                failures++;
+                WriteDiagnostic(logger, $"BrokerUrl recusado: {endpointError}");
             }
 
             WriteDiagnostic(logger, $"Log path efetivo: {config.LogPath}. Origem: {loadResult.LogPathSource}.");

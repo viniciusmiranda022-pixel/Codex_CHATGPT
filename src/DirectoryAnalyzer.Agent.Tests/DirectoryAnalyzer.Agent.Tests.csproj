@@ -14,6 +14,9 @@
   <ItemGroup>
     <Compile Include="..\DirectoryAnalyzer.Agent\Modules\*.cs" Link="Linked\Agent\%(Filename)%(Extension)" />
     <Compile Include="..\DirectoryAnalyzer.Agent\Broker\*.cs" Link="Linked\Agent\Broker\%(Filename)%(Extension)" />
+    <Compile Include="..\DirectoryAnalyzer.Agent\Setup\LegacyFirewallReview.cs" Link="Linked\Agent\Setup\LegacyFirewallReview.cs" />
+    <Compile Include="..\DirectoryAnalyzer.Agent.Contracts\Services\ConfigurationResolver.cs" Link="Linked\AgentContracts\ConfigurationResolver.cs" />
+    <Compile Include="..\DirectoryAnalyzer.Agent.Contracts\Services\PathPolicy.cs" Link="Linked\AgentContracts\PathPolicy.cs" />
     <Compile Include="..\DirectoryAnalyzer.UI\Services\BrokerJobService.cs" Link="Linked\UI\BrokerJobService.cs" />
     <Compile Include="..\DirectoryAnalyzer.UI\Services\BrokerClientSettings.cs" Link="Linked\UI\BrokerClientSettings.cs" />
     <Compile Include="..\DirectoryAnalyzer.UI\Services\CollectionOutcome.cs" Link="Linked\UI\CollectionOutcome.cs" />
@@ -23,6 +26,26 @@
   <ItemGroup>
     <ProjectReference Include="..\DirectoryAnalyzer.Contracts\DirectoryAnalyzer.Contracts.csproj" />
     <ProjectReference Include="..\DirectoryAnalyzer.Broker\DirectoryAnalyzer.Broker.csproj" />
+    <!--
+      Compila o agente net48 que o MSI empacota, sem referenciá-lo: InstallerPackagingTests inspeciona
+      a saída real (bin/<Configuration>/net48) contra src/Installer.
+    -->
+    <ProjectReference Include="..\DirectoryAnalyzer.Agent\DirectoryAnalyzer.Agent.csproj"
+                      ReferenceOutputAssembly="false"
+                      SkipGetTargetFrameworkProperties="true"
+                      SetTargetFramework="TargetFramework=net48"
+                      Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>AgentOutputDir</_Parameter1>
+      <_Parameter2>$(MSBuildThisFileDirectory)..\DirectoryAnalyzer.Agent\bin\$(Configuration)\net48\</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>RepoSrcDir</_Parameter1>
+      <_Parameter2>$(MSBuildThisFileDirectory)..\</_Parameter2>
+    </AssemblyAttribute>
   </ItemGroup>
 
   <ItemGroup>
