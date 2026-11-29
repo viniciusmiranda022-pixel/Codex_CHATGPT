@@ -78,23 +78,19 @@ namespace DirectoryAnalyzer.ViewModels
         /// </summary>
         private void Apply(CollectionOutcome outcome)
         {
-            if (outcome.ReplacesDisplayedItems)
+            outcome.ApplyToGrid(Users, item =>
             {
-                Users.Clear();
-                foreach (var item in outcome.DisplayItems)
-                {
-                    item.Columns.TryGetValue("SamAccountName", out var sam);
-                    item.Columns.TryGetValue("DisplayName", out var display);
-                    item.Columns.TryGetValue("Enabled", out var enabledText);
+                item.Columns.TryGetValue("SamAccountName", out var sam);
+                item.Columns.TryGetValue("DisplayName", out var display);
+                item.Columns.TryGetValue("Enabled", out var enabledText);
 
-                    Users.Add(new UserRecord
-                    {
-                        SamAccountName = sam,
-                        DisplayName = display,
-                        Enabled = bool.TryParse(enabledText, out var enabled) && enabled
-                    });
-                }
-            }
+                return new UserRecord
+                {
+                    SamAccountName = sam,
+                    DisplayName = display,
+                    Enabled = bool.TryParse(enabledText, out var enabled) && enabled
+                };
+            });
 
             var message = outcome.DescribeForUser("usuários");
             SetStatus(message, outcome.DashboardStatus);
