@@ -134,16 +134,17 @@ namespace DirectoryAnalyzer.Services
             var errors = result.Errors?.Where(e => e != null).ToList() ?? new System.Collections.Generic.List<ErrorInfo>();
             var items = result.Items?.Count ?? 0;
 
-            // AgentGate = recusa ANTES da execução. Só é recusa se nada foi coletado.
-            var gate = errors.FirstOrDefault(e => string.Equals(e.ExceptionType, GateExceptionType, StringComparison.Ordinal));
+            // AgentGate = recusa ANTES da execução. Só é recusa se nada foi coletado. O agente anterior à revisão
+            // 463c308 também marcava o descarte pós-execução como AgentGate; o código OutOfScopeDiscarded
+            // identifica esse descarte em qualquer formato e nunca conta como recusa.
+            var gate = errors.FirstOrDefault(e => string.Equals(e.ExceptionType, GateExceptionType, StringComparison.Ordinal) && !IsScopeDiscard(e));
             if (gate != null && items == 0)
             {
                 return new CollectionOutcome(CollectionOutcomeKind.Rejected, result, gate.Code, gate.Message);
             }
 
             // Linhas descartadas DEPOIS da execução: parcial se sobrou item válido; falha de escopo se nada sobrou.
-            var scopeDiscard = errors.FirstOrDefault(e => string.Equals(e.ExceptionType, ScopeFilterExceptionType, StringComparison.Ordinal)
-                || string.Equals(e.Code, OutOfScopeCode, StringComparison.Ordinal));
+            var scopeDiscard = errors.FirstOrDefault(IsScopeDiscard);
             if (scopeDiscard != null && items == 0)
             {
                 return new CollectionOutcome(CollectionOutcomeKind.OutOfScope, result, scopeDiscard.Code, scopeDiscard.Message);
@@ -162,6 +163,35 @@ namespace DirectoryAnalyzer.Services
             return items == 0
                 ? new CollectionOutcome(CollectionOutcomeKind.CompletedEmpty, result, null, result.Summary)
                 : new CollectionOutcome(CollectionOutcomeKind.Completed, result, null, result.Summary);
+        }
+        /// <summary>
+        /// Descarte de linhas depois da execução, no formato atual (ExceptionType AgentScopeFilter) ou no
+        /// formato do agente anterior (Code OutOfScopeDiscarded com ExceptionType AgentGate).
+        /// </summary>
+        private static bool IsScopeDiscard(ErrorInfo error) =>
+            string.Equals(error.ExceptionType, ScopeFilterExceptionType, StringComparison.Ordinal)
+            || string.Equals(error.Code, OutOfScopeCode, StringComparison.Ordinal);
+
+        /// <summary>
+        /// Aplica o desfecho a uma grade: substitui o conteúdo por <see cref="DisplayItems"/> quando
+        /// <see cref="ReplacesDisplayedItems"/> e deixa a grade intacta nos demais casos. Retorna true se a grade mudou.
+        /// </summary>
+        public bool ApplyToGrid<T>(System.Collections.Generic.ICollection<T> grid, Func<ResultItem, T> map)
+        {
+            if (grid == null) throw new ArgumentNullException(nameof(grid));
+            if (map == null) throw new ArgumentNullException(nameof(map));
+            if (!ReplacesDisplayedItems)
+            {
+                return false;
+            }
+
+            grid.Clear();
+            foreach (var item in DisplayItems)
+            {
+                grid.Add(map(item));
+            }
+
+            return true;
         }
     }
 
